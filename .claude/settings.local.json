@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 /private/tmp/claude-501/-Users-carl-Desktop-Mental-Math-Training/1d8dca8b-939e-4be8-b7fc-41e23bd1d428/scratchpad/keyio_test.py)"
+    ]
+  }
+}
