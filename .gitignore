@@ -1,5 +1,8 @@
 __pycache__/
 *.pyc
 .claude/
+
+# personal training data — not part of the program
 progress.json
 settings.json
+zetamac-training-log.csv
