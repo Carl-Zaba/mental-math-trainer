@@ -6,3 +6,4 @@ __pycache__/
 progress.json
 settings.json
 zetamac-training-log.csv
+attempts.csv

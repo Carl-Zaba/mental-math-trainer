@@ -2,4 +2,7 @@
 # Launcher: runs the trainer no matter which directory you are in.
 # Usage:  ./drill              ./drill sprint       ./drill stats
 #         ./drill --level automatic
-exec python3 "$(dirname "$0")/trainer.py" "$@"
+#
+# Flags are remembered between runs. Add --once to use them without
+# remembering: ./drill --decks halves --once
+exec python3 "$(dirname "$0")/trainer/trainer.py" "$@"

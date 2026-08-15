@@ -28,6 +28,29 @@ except ImportError:  # Windows
 # Characters that may appear in an answer. Extend if a future deck needs
 # more (e.g. a space for mixed numbers).
 ANSWER_CHARS = set("0123456789./-")
+DIGITS = set("0123456789")
+
+
+def chars_for(expected):
+    """The key set to accept for a given expected answer.
+
+    Digits only when the answer is all digits, so a stray "." or "-" cannot
+    consume a slot in the auto-submit length and submit a wrong answer early.
+    This matters for the halves deck, where entry is digits-only ("185" for
+    18.5) but the fingers still reach for the period out of habit — an inert
+    key costs nothing, a counted one ends the card.
+    """
+    return DIGITS if all(c in DIGITS for c in expected) else ANSWER_CHARS
+
+
+# Keys accepted when typing back a whole equation ("4 x 8 = 32") rather than
+# just its answer. Deliberately loose: "x" and "*" both mean multiply, spaces
+# are optional, and the caller normalises before comparing. A retype that
+# rejects "4x8=32" for missing spaces would have you debugging punctuation
+# instead of drilling. No "×" or "÷" — raw input is read a byte at a time, so
+# a multi-byte character could never arrive intact anyway; the caller maps
+# them when they turn up in a prompt string.
+PHRASE_CHARS = DIGITS | set(" .+-*/=xX")
 
 BACKSPACE = ("\x7f", "\x08")
 ENTER = ("\r", "\n")
@@ -35,7 +58,8 @@ ESCAPE = "\x1b"
 CTRL_C = "\x03"
 CTRL_D = "\x04"
 
-QUIT = object()  # sentinel returned when the user wants out
+QUIT = object()     # sentinel returned when the user wants out
+TIMEOUT = object()  # sentinel returned when the per-card cutoff expires
 
 
 def raw_available():
@@ -74,23 +98,37 @@ def _drain_escape(fd):
             return
 
 
-def read_answer(prompt, expected, raw=True, allowed=None):
+def read_answer(prompt, expected, raw=True, allowed=None, cutoff=None):
     """Display `prompt`, collect an answer, return (typed, elapsed_seconds).
 
-    Returns (QUIT, 0.0) if the user asked to quit. The clock starts the
+    Returns (QUIT, 0.0) if the user asked to quit, or (TIMEOUT, cutoff) if
+    `cutoff` seconds pass without a complete answer. The clock starts the
     moment the prompt is on screen and stops on the final keystroke.
+
+    `cutoff` is a hard per-card deadline in seconds (None disables it). It is
+    measured from the prompt appearing, not from the first keystroke, and a
+    partly-typed answer does not buy extra time: the point of a cutoff is to
+    bound *retrieval*, and a half-entered answer means retrieval already
+    failed. Only available in raw mode — line mode has to block on input().
 
     `allowed` restricts which keys count as answer input; defaults to
     ANSWER_CHARS (digits and friends). Decks whose answers are letters —
     e.g. note names A-G — pass their own set.
+
+    `expected` may be None, which turns auto-submit OFF: input ends on Enter.
+    Needed by the phrase retype, where several spellings of the same equation
+    are all acceptable ("4x8=32", "4 x 8 = 32") and so no single length can
+    be the signal to submit. Nothing is lost there — a retype is a copy task
+    off the session clock, so keystroke economy does not matter, and Enter
+    buys free use of backspace to fix a typo mid-string.
     """
     if raw and raw_available():
-        return _read_raw(prompt, expected, allowed or ANSWER_CHARS)
+        return _read_raw(prompt, expected, allowed or ANSWER_CHARS, cutoff)
     return _read_line(prompt)
 
 
-def _read_raw(prompt, expected, allowed=ANSWER_CHARS):
-    target_len = len(expected)
+def _read_raw(prompt, expected, allowed=ANSWER_CHARS, cutoff=None):
+    target_len = len(expected) if expected is not None else None
     buf = ""
     with _Cbreak() as term:
         fd = term.fd
@@ -106,6 +144,16 @@ def _read_raw(prompt, expected, allowed=ANSWER_CHARS):
         sys.stdout.flush()
         start = time.perf_counter()
         while True:
+            if cutoff is not None:
+                # Wait only as long as the card has left. select() returning
+                # empty means the deadline arrived with no keystroke pending,
+                # so the card is over -- os.read is never called and cannot
+                # block past the cutoff.
+                left = cutoff - (time.perf_counter() - start)
+                if left <= 0 or not _peek_pending(fd, left):
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    return TIMEOUT, cutoff
             try:
                 data = os.read(fd, 1)
             except OSError:
@@ -148,7 +196,7 @@ def _read_raw(prompt, expected, allowed=ANSWER_CHARS):
             buf += ch
             sys.stdout.write(ch)
             sys.stdout.flush()
-            if len(buf) >= target_len:
+            if target_len is not None and len(buf) >= target_len:
                 elapsed = time.perf_counter() - start
                 sys.stdout.write("\n")
                 sys.stdout.flush()
