@@ -7,13 +7,11 @@
     ./drill focus 2              # start on #2 in the ranking
     ./drill focus S4             # start on an exact type
 
-Flip types between blocks with one key -- no codes to remember:
+Before every block you flip through the types with the arrow keys and
+hit Enter to start. It opens on the auto-pick, so Enter alone is the
+old behaviour. Esc quits.
 
-    Enter   next auto-picked type      r   this type again
-    b       back to the previous type  1-4 that type in the ranking
-    a s m d costliest add / sub / mul / div type
-
-Nothing to choose. Each start re-ranks the A1-D4 types by how many seconds
+No need to choose: each start re-ranks the A1-D4 types by how many seconds
 per run they cost you above goal-50 pace, using your regular mixed runs
 (`./drill zetamac`) from the last 7 active days -- the same "lost/run" number
 `./drill progress` prints. A type that is slow AND common costs the most.
@@ -114,44 +112,43 @@ def resolve(token, share, rank):
     return None
 
 
-def _label(k):
-    return f"{z.BOLD}{k} {TYPES[k][0]}{z.RESET}"
+def menu(share, rank):
+    """Every type, flip order: the rotation as ranked, then the rest by cost."""
+    first = order(share)
+    rest = sorted((k for k in TYPES if k not in first),
+                  key=lambda k: (-rank[k]["lost"], list(TYPES).index(k)))
+    return first + rest
 
 
-def choose(k, prev, auto, share, rank, read_key, QUIT):
-    """Between blocks: Enter takes `auto`; other keys flip. Returns the
-    type for the next block, or QUIT. Unknown keys are ignored, so stray
-    digits typed as a block ends can't start a block by accident --
-    except 1-4, which only ever pick a type, never start the clock."""
-    back = f"b back ({prev}) · " if prev and prev != k else ""
-    n = len(order(share))
-    prompt = (f"{z.DIM}Enter: {z.RESET}{_label(auto)}{z.DIM}  ·  r again ({k}) · "
-              f"{back}1-{n} pick · a/s/m/d op · Esc stop{z.RESET} ")
-    while True:
-        c = read_key(prompt)
-        if c is QUIT:
-            return QUIT
-        if c in ("\r", "\n"):
-            return auto
-        if c == "r":
-            return k
-        if c == "b" and back:
-            return prev
-        pick = resolve(c, share, rank) if c not in ("r", "b") else None
-        if pick:
-            return pick
-        prompt = f"{z.DIM}(Enter, r, {'b, ' if back else ''}1-{n}, a/s/m/d or Esc){z.RESET} "
+def card(k, rank):
+    """The one-line description shown while flipping."""
+    lab, ex, _, goal = TYPES[k]
+    ex = ex.replace(" x ", " × ").replace(" / ", " ÷ ")
+    r = rank[k]
+    avg = f"{r['mean']:.1f}s" if r["n"] else "-"
+    return (f"{z.DIM}◀{z.RESET}  {z.BOLD}{k}  {lab}{z.RESET}   "
+            f"{z._show(ex)}   {z.DIM}avg {avg} · goal {goal:.1f}s{z.RESET}"
+            f"  {z.DIM}▶{z.RESET}")
+
+
+def choose(default, items, rank, first=False):
+    from keyio import pick, QUIT
+    hint = (f"{z.DIM}←/→ flip types · Enter start · Esc quit{z.RESET}"
+            if first else "")
+    i = pick(lambda i: card(items[i], rank), len(items),
+             items.index(default), hint)
+    return QUIT if i is QUIT else items[i]
 
 
 def _describe(share, rank, n_runs, active):
     span = f"{active[0]} to {active[-1]}" if active else "no runs"
     print(f"\n{z.BOLD}Focus{z.RESET} {z.DIM}(ranked from {n_runs} mixed runs, "
           f"{span}){z.RESET}")
-    print(f"     {'type':<34}{'example':>10}{'avg':>7}{'goal':>7}{'lost/run':>10}{'share':>7}")
-    for i, k in enumerate(order(share), 1):
+    print(f"  {'type':<34}{'example':>10}{'avg':>7}{'goal':>7}{'lost/run':>10}{'share':>7}")
+    for k in order(share):
         r, (lab, ex, _, goal) = rank[k], TYPES[k]
         ex = ex.replace(" x ", " × ").replace(" / ", " ÷ ")
-        print(f"  {z.DIM}{i}{z.RESET}  {k} {lab:<31}{z._show(f'{ex:>10}')}"
+        print(f"  {k} {lab:<31}{z._show(f'{ex:>10}')}"
               f"{r['mean']:>6.1f}s{goal:>6.1f}s{r['lost']:>9.1f}s{100 * share[k]:>6.0f}%")
 
 
@@ -190,7 +187,7 @@ def cmd_focus(args):
         print()
         return
 
-    from keyio import raw_available, read_key, read_enter, QUIT
+    from keyio import raw_available, QUIT
     if not raw_available():
         sys.exit("Focus mode needs a real terminal. Run it from Terminal.")
     rng = random.Random(args.seed)
@@ -200,13 +197,12 @@ def cmd_focus(args):
         if not k:
             sys.exit(f"don't know '{args.type}'. Use a rank number, an op "
                      f"(add/sub/mul/div or a/s/m/d) or a type: {' '.join(TYPES)}")
+    items = menu(share, rank)
     auto = k or next_type(share, None, rng)
-    print(f"\n{z.DIM}{args.seconds}s blocks, one type each. Esc mid-block "
-          f"quits.{z.RESET}")
-    k = choose(auto, None, auto, share, rank, read_key, QUIT)
+    print(f"\n{z.DIM}{args.seconds}s blocks, one type each.{z.RESET}")
+    k = choose(auto, items, rank, first=True)
     if k is QUIT:
         return
-    prev = None
     while True:
         op = weak.OP_OF[k[0]]
         game = z._play((op,), args.seconds, rng, weak.make_maker({k: 1.0}))
@@ -217,12 +213,10 @@ def cmd_focus(args):
         if game.aborted:
             return
         time.sleep(1.0)           # let trailing digits land, then flush
-        nxt = choose(k, prev, next_type(share, k, rng), share, rank, read_key, QUIT)
-        if nxt is QUIT:
+        print(f"{z.DIM}Next - ←/→ to change, Enter to start, Esc to stop:{z.RESET}")
+        k = choose(next_type(share, k, rng), items, rank)
+        if k is QUIT:
             return
-        if nxt != k:
-            prev = k
-        k = nxt
 
 
 def add_parser(sub):

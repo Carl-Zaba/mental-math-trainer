@@ -41,9 +41,8 @@ drill weak --show                       # which types it picked and why
 drill weak D3 --by 6                    # one divisor only: x / 6 with 2-digit answers
 drill focus                             # auto: costliest types (lost/run), one type per 60s block
 drill focus --show                      # the current ranking, no run
-drill focus sub                         # start on your costliest sub type (also: s, 2, S4)
-                                        # between blocks: Enter next · r again · b back
-                                        # 1-4 pick from ranking · a/s/m/d by op
+drill focus sub                         # open the picker on your costliest sub type (or S4)
+                                        # before each block: ←/→ flip types, Enter start
 drill sprint                            # 120s Zetamac-style scored run
 drill stats                             # mastery + trouble facts
 drill levels                            # show the speed ladder

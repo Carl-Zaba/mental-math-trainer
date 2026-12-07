@@ -294,3 +294,53 @@ def _read_line(prompt):
         if raw == "":
             continue
         return raw, time.perf_counter() - start
+
+
+def pick(render, n, start=0, hint=""):
+    """Flip through n options with the arrow keys, Enter to choose.
+
+    `render(i)` returns the one-line text for option i; the line is redrawn
+    in place on every flip. Left/Up go back, Right/Down go forward, both
+    wrapping. Returns the chosen index, or QUIT on Esc, Ctrl+C or Ctrl+D.
+    Every other key is ignored, so stray digits left over from a timed run
+    can't start anything. Without a real terminal: shows the default and
+    takes Enter."""
+    i = start % n
+    if not raw_available():
+        try:
+            input(f"{render(i)}  {hint}")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return QUIT
+        return i
+    if hint:
+        sys.stdout.write(hint + "\n")
+    with _Cbreak() as term:
+        fd = term.fd
+        termios.tcflush(fd, termios.TCIFLUSH)
+        while True:
+            sys.stdout.write("\r\033[2K" + render(i))
+            sys.stdout.flush()
+            try:
+                data = os.read(fd, 1)
+            except OSError:
+                data = b""
+            ch = data.decode("latin-1") if data else CTRL_D
+            if ch in ENTER:
+                sys.stdout.write("\n")
+                return i
+            if ch in (CTRL_C, CTRL_D):
+                sys.stdout.write("\n")
+                return QUIT
+            if ch == ESCAPE:
+                if not _peek_pending(fd):
+                    sys.stdout.write("\n")
+                    return QUIT            # a real Esc press
+                seq = b""
+                while _peek_pending(fd, 0.005) and len(seq) < 8:
+                    seq += os.read(fd, 1)
+                key = seq[-1:]             # ESC [ C  or  ESC O C
+                if key in (b"C", b"B"):
+                    i = (i + 1) % n
+                elif key in (b"D", b"A"):
+                    i = (i - 1) % n
