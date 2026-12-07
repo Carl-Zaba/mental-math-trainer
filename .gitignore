@@ -7,3 +7,8 @@ progress.json
 settings.json
 zetamac-training-log.csv
 attempts.csv
+zetamac-attempts.csv
+zetamac-runs.csv
+*.bak*
+.DS_Store
+_to_delete/

@@ -10,7 +10,13 @@ Usage:
   python3 trainer.py drill --decks multiplication subtraction division
   python3 trainer.py drill --minutes 0 --cards 50
   python3 trainer.py drill --cutoff 3          # card is taken away after 3s
+  python3 trainer.py sub                   # subtraction atoms: 11-4, 110-40, 70-3, 72-5
+  python3 trainer.py add                   # addition only
+  python3 trainer.py mult                  # multiplication only
+  python3 trainer.py div                   # division only
   python3 trainer.py sprint                # 120s Zetamac-style scored run
+  python3 trainer.py zetamac               # zetamac's REAL problems + rules
+  python3 trainer.py weak                  # zetamac rules, only the types you miss
   python3 trainer.py stats                 # mastery progress and trouble facts
   python3 trainer.py history               # slowest facts, orientation gaps, trends
   python3 trainer.py levels                # show the speed ladder
@@ -30,7 +36,8 @@ import sys
 import time
 from pathlib import Path
 
-from decks import DECKS, DEFAULT_DECKS, get_facts
+from decks import (DECKS, DEFAULT_DECK_CUTOFFS, DEFAULT_DECKS, SUB_LAYERS,
+                   get_facts)
 from keyio import (
     PHRASE_CHARS,
     QUIT,
@@ -47,6 +54,7 @@ from scheduler import (
     AttemptLog,
     Progress,
     build_queue,
+    _space_siblings,
     required_streak,
     schedule_next,
 )
@@ -73,6 +81,27 @@ YELLOW = "\033[33m" if USE_COLOR else ""
 DIM = "\033[2m" if USE_COLOR else ""
 BOLD = "\033[1m" if USE_COLOR else ""
 RESET = "\033[0m" if USE_COLOR else ""
+BLUE = "\033[34m" if USE_COLOR else ""
+
+# Same operator colours as `zetamac` mode (zetamac.py OP_COLOR), so a sign
+# looks the same in every mode: + green, - red, x blue, / yellow. The
+# flashcard decks write x and / where zetamac mode writes the symbols.
+OP_COLOR = {"+": GREEN, "-": RED, "x": BLUE, "×": BLUE, "/": YELLOW, "÷": YELLOW}
+
+
+def disp(prompt):
+    """Prompt as displayed: x shows as × and / as ÷, as on zetamac. Display
+    only: the fact ids, logs and the miss retype still use x and /, the keys
+    you type."""
+    return prompt.replace(" x ", " × ").replace(" / ", " ÷ ")
+
+
+def show(prompt, after=""):
+    """Prompt as drawn on screen, each operator sign in its bold colour.
+    Display only; logs keep the plain prompt. `after` restores the style the
+    surrounding text was in (BOLD on the live problem line)."""
+    return " ".join(f"{BOLD}{OP_COLOR[t]}{t}{RESET}{after}" if t in OP_COLOR
+                    else t for t in disp(prompt).split(" "))
 
 
 def erase_lines(n):
@@ -291,7 +320,7 @@ def force_retype(fact, reps, raw, phrase=True):
         while True:
             if target is None:
                 typed, el = read_answer(
-                    f"  {DIM}type it:{RESET} {fact.prompt} = ", fact.typed,
+                    f"  {DIM}type it:{RESET} {show(fact.prompt)} = ", fact.typed,
                     raw=raw, allowed=chars_for(fact.typed), cutoff=None,
                 )
             else:
@@ -370,7 +399,9 @@ def resolve_deck_cutoffs(args):
         else:
             saved.pop(name, None)  # 0 = fall back to the global cutoff
         save_settings(args.data_file, cutoff_by_deck=saved)
-    return {k: float(v) for k, v in saved.items() if k in DECKS}
+    merged = dict(DEFAULT_DECK_CUTOFFS)   # code defaults for new decks...
+    merged.update(saved)                  # ...always lose to an explicit setting
+    return {k: float(v) for k, v in merged.items() if k in DECKS}
 
 
 def current_level(args):
@@ -395,8 +426,16 @@ def resolve_threshold(args):
 
 
 def cmd_drill(args):
-    args.decks = resolve_decks(args)
-    facts = get_facts(args.decks)
+    # `sub` mode passes its own deck list and must NOT overwrite the
+    # remembered daily mix (the Day 12 --decks halves accident).
+    if not getattr(args, "fixed_decks", False):
+        args.decks = resolve_decks(args)
+    facts = _dedupe(get_facts(args.decks))
+    tables = getattr(args, "tables", None)
+    if tables:
+        facts = [f for f in facts if _in_tables(f, tables)]
+        if not facts:
+            sys.exit(f"no facts for tables {tables} (factors run 1-12)")
     progress = Progress(args.data_file)
     threshold, label = resolve_threshold(args)
     cutoff = resolve_cutoff(args)
@@ -410,9 +449,22 @@ def cmd_drill(args):
 
     error_pause, repeat_hold = resolve_pause(args)
     retype_phrase = _remembered(args, "retype_phrase", True)
-    attempts = AttemptLog(args.log_file, "drill", current_level(args),
+    attempts = AttemptLog(args.log_file, getattr(args, "log_mode", "drill"),
+                          current_level(args),
                           enabled=not args.no_log, cutoff=cutoff)
-    queue, mastered_count = build_queue(facts, progress, maintenance_n=8)
+    if getattr(args, "interleave", False):
+        queue, mastered_count = _interleaved_queue(facts, progress)
+    elif tables:
+        # --tables is "drill this whole table", not spaced review: the normal
+        # queue hides mastered facts that are not due, which left 8 of 44
+        # x8/x12 facts cycling for the whole session (6 Dec). Deal every
+        # fact, shuffled; mastery stats still update as usual.
+        queue = list(facts)
+        random.shuffle(queue)
+        queue = _space_siblings(queue)
+        mastered_count = sum(progress.is_mastered(f.id) for f in facts)
+    else:
+        queue, mastered_count = build_queue(facts, progress, maintenance_n=8)
 
     if not queue:
         print("Everything in these decks is mastered at this level. Try a "
@@ -498,7 +550,7 @@ def cmd_drill(args):
         if clear_mode and prev_lines:
             erase_lines(prev_lines)
         typed, elapsed = read_answer(
-            f"  {BOLD}{fact.prompt}{RESET} = ", fact.typed, raw=not args.enter,
+            f"  {BOLD}{show(fact.prompt, BOLD)}{RESET} = ", fact.typed, raw=not args.enter,
             allowed=chars_for(fact.typed), cutoff=cutoff_for(fact),
         )
         if typed is QUIT:
@@ -530,7 +582,7 @@ def cmd_drill(args):
             # the answer would just be denial.
             if show_errors:
                 note = " — back to learning list" if was_demoted else ""
-                print(f"  {YELLOW}⏱  {fact.prompt} = {fact.answer}{note}{RESET}")
+                print(f"  {YELLOW}⏱  {disp(fact.prompt)} = {fact.answer}{note}{RESET}")
                 prev_lines += 1
             if was_demoted:
                 demoted.append(fact)
@@ -574,7 +626,10 @@ def cmd_drill(args):
                     print(f"  {GREEN}✓ {elapsed:.2f}s{RESET} {DIM}(streak "
                           f"{st['fast_streak']}/{need}){RESET}{extra}")
                     prev_lines += 1
-                schedule_next(queue, fact, True, True, recovery)
+                if tables and fact.id not in recovery:
+                    queue.append(fact)   # whole table once before any repeat
+                else:
+                    schedule_next(queue, fact, True, True, recovery)
             else:
                 if show_full:
                     note = " — back to learning list" if was_demoted else ""
@@ -588,7 +643,7 @@ def cmd_drill(args):
             missed.append(fact)
             if show_errors:
                 note = " — back to learning list" if was_demoted else ""
-                print(f"  {RED}✗  {fact.prompt} = {fact.answer}{note}{RESET}")
+                print(f"  {RED}✗  {disp(fact.prompt)} = {fact.answer}{note}{RESET}")
                 prev_lines += 1
             if was_demoted:
                 demoted.append(fact)
@@ -658,13 +713,13 @@ def cmd_drill(args):
         uniq = [f for f in missed
                 if not (f.id in seen_ids or seen_ids.add(f.id))]
         print(f"  {RED}Missed         : "
-              f"{',  '.join(f'{f.prompt} = {f.answer}' for f in uniq)}{RESET}")
+              f"{',  '.join(f'{disp(f.prompt)} = {f.answer}' for f in uniq)}{RESET}")
     if timed_out_facts:
         seen_ids = set()
         uniq = [f for f in timed_out_facts
                 if not (f.id in seen_ids or seen_ids.add(f.id))]
         print(f"  {YELLOW}Ran out        : "
-              f"{',  '.join(f'{f.prompt} = {f.answer}' for f in uniq)}{RESET}")
+              f"{',  '.join(f'{disp(f.prompt)} = {f.answer}' for f in uniq)}{RESET}")
     # Worst time per fact, so one stubborn fact cannot fill every slot.
     # Answers are shown here (as on the Missed line) to read back after a run.
     worst = {}
@@ -674,16 +729,108 @@ def cmd_drill(args):
     slow = sorted(worst.values(), key=lambda x: x[0], reverse=True)[:3]
     if slow:
         print(f"  {YELLOW}Slowest        : "
-              f"{',  '.join(f'{f.prompt} = {f.answer} ({t:.1f}s)' for t, f in slow)}"
+              f"{',  '.join(f'{disp(f.prompt)} = {f.answer} ({t:.1f}s)' for t, f in slow)}"
               f"{RESET}")
     if newly_mastered:
         print(f"  {GREEN}Newly mastered : "
-              f"{', '.join(f.prompt for f in newly_mastered)}{RESET}")
+              f"{', '.join(disp(f.prompt) for f in newly_mastered)}{RESET}")
     if demoted:
         print(f"  {YELLOW}Demoted        : "
-              f"{', '.join(f.prompt for f in demoted)}{RESET}")
+              f"{', '.join(disp(f.prompt) for f in demoted)}{RESET}")
     total_mastered = sum(1 for f in facts if progress.is_mastered(f.id))
     print(f"  Mastered       : {total_mastered}/{len(facts)} in these decks\n")
+
+
+def _dedupe(facts):
+    """First occurrence of each id wins. Decks that share ids (rounddown is
+    a slice of crossing) would otherwise put one fact in the queue twice."""
+    seen, out = set(), []
+    for f in facts:
+        if f.id not in seen:
+            seen.add(f.id)
+            out.append(f)
+    return out
+
+
+def _interleaved_queue(facts, progress, maintenance_n=3):
+    """Equal share per deck, interleaved. Used by `sub`.
+
+    build_queue over the pooled facts would deal cards in proportion to deck
+    size, and crossing has ~400 cards against teens' 36: a 2-minute session
+    would show `11 - 4` about four times and `52 - 7` fifty. The small decks
+    are the atoms that most need the reps, so each deck gets its own queue
+    (lapsed facts still first within it) and they are dealt in rounds, deck
+    order shuffled every round so the next card's type is not predictable —
+    knowing "this one is a tens one" in advance would be a cue the real
+    problem never gives.
+    """
+    by_deck = {}
+    for f in facts:
+        by_deck.setdefault(f.deck, []).append(f)
+    queues, mastered_total = [], 0
+    for deck_facts in by_deck.values():
+        q, m = build_queue(deck_facts, progress, maintenance_n=maintenance_n)
+        mastered_total += m
+        # Mastered facts stay in rotation, behind the learning ones. "Mastered"
+        # means 3 in a row under the foundation bar (2.0s) — 33 of the 36
+        # teen facts clear that, yet `11 - 4` is exactly the fact Carl says is
+        # not automatic. Without this the teens layer runs dry after 3 cards.
+        # They are still scored normally, so a slow or wrong one is demoted.
+        in_q = {f.id for f in q}
+        rest = [f for f in deck_facts if f.id not in in_q]
+        random.shuffle(rest)
+        q.extend(rest)
+        if q:
+            queues.append(q)
+    out = []
+    while queues:
+        random.shuffle(queues)
+        for q in queues:
+            out.append(q.pop(0))
+        queues = [q for q in queues if q]
+    return out, mastered_total
+
+
+def cmd_sub(args):
+    """Subtraction-atoms mode: the four steps inside `110 - 43`."""
+    layers = args.layers or list(SUB_LAYERS)
+    for name in layers:
+        if name not in SUB_LAYERS:
+            sys.exit(f"unknown layer '{name}'. Layers: {', '.join(SUB_LAYERS)}")
+    args.decks = layers
+    args.fixed_decks = True
+    args.interleave = True
+    args.log_mode = "sub"
+    cmd_drill(args)
+
+
+def _in_tables(fact, tables):
+    """True when a times-table fact belongs to one of `tables`.
+    mult `8 x 7`: either factor. div `56 / 8`: the divisor or the quotient,
+    so --tables 8 serves both 56 / 8 and 56 / 7."""
+    if fact.id.startswith("mul:"):
+        a, b = fact.id[4:].split("x")
+        return int(a) in tables or int(b) in tables
+    if fact.id.startswith("div:"):
+        _, b = fact.id[4:].split("/")
+        return int(b) in tables or int(fact.answer) in tables
+    return True
+
+
+def _single_deck(deck, mode):
+    """Build a one-deck command (`add`, `mult`, `div`). Like `sub`, the deck
+    is fixed for this run and the remembered daily --decks mix is left alone."""
+    def cmd(args):
+        args.decks = [deck]
+        args.fixed_decks = True
+        args.log_mode = mode
+        cmd_drill(args)
+    return cmd
+
+
+cmd_add = _single_deck("addition", "add")
+cmd_mult = _single_deck("multiplication", "mult")
+cmd_div = _single_deck("division", "div")
 
 
 def cmd_sprint(args):
@@ -724,7 +871,7 @@ def cmd_sprint(args):
             if clear_mode and prev_lines:
                 erase_lines(prev_lines)
             typed, _ = read_answer(
-                f"  [{remaining:4.0f}s] {BOLD}{fact.prompt}{RESET} = ",
+                f"  [{remaining:4.0f}s] {BOLD}{show(fact.prompt, BOLD)}{RESET} = ",
                 fact.typed,
                 raw=not args.enter,
                 allowed=chars_for(fact.typed),
@@ -857,7 +1004,7 @@ def cmd_audit(args):
         if clear_mode and prev_lines:
             erase_lines(prev_lines)
         typed, elapsed = read_answer(
-            f"  {BOLD}{fact.prompt}{RESET} = ", fact.typed,
+            f"  {BOLD}{show(fact.prompt, BOLD)}{RESET} = ", fact.typed,
             raw=not args.enter, allowed=chars_for(fact.typed), cutoff=cutoff,
         )
         if typed is QUIT:
@@ -930,7 +1077,7 @@ def cmd_audit(args):
     if lost:
         print(f"\n{BOLD}Lost{RESET} — these are not mastered:")
         for fact, got in sorted(lost, key=lambda x: x[0].id):
-            print(f"  {fact.prompt:>10} = {fact.answer:<6} "
+            print(f"  {disp(fact.prompt):>10} = {fact.answer:<6} "
                   f"you said {got if got != 'timeout' else '(ran out)'}")
     if slow:
         print(f"\n{BOLD}Slow{RESET} — correct, over the bar. One reading is not "
@@ -939,7 +1086,7 @@ def cmd_audit(args):
         for fact, t in sorted(slow, key=lambda x: -x[1])[:20]:
             prior = progress.data.get(fact.id, {}).get("audit_slow", 0)
             mark = "  <- second time, demoting" if prior else ""
-            print(f"  {fact.prompt:>10} = {fact.answer:<6} {t:.2f}s{mark}")
+            print(f"  {disp(fact.prompt):>10} = {fact.answer:<6} {t:.2f}s{mark}")
 
     # Day 15: `slow` used to demote alongside `lost`. Carl objected — "some of
     # these i was just slow on, i didn't compute 1x7" — and the log agrees.
@@ -1077,7 +1224,7 @@ def cmd_stats(args):
     if trouble:
         print(f"\n  {BOLD}Trouble facts (learning list){RESET}")
         for lapses, avg_t, f in trouble[:10]:
-            print(f"    {f.prompt:<10} {lapses} wrong, avg {avg_t:.2f}s")
+            print(f"    {disp(f.prompt):<10} {lapses} wrong, avg {avg_t:.2f}s")
     print()
 
 
@@ -1366,11 +1513,54 @@ def build_parser():
     common(p_drill, with_cards=True)
     p_drill.set_defaults(func=cmd_drill)
 
+    p_sub = sub.add_parser(
+        "sub",
+        help="subtraction atoms only: 11-4, 110-40, 70-3, 72-5",
+        description=(
+            "Subtraction-only drill on the four atoms inside a problem like "
+            "110 - 43:\n"
+            "  teens      11 - 4 = 7     the crossing fact\n"
+            "  tenscross  110 - 40 = 70  the same fact in tens, across 100\n"
+            "  rounddown  70 - 3 = 67    a digit off a round ten\n"
+            "  crossing   72 - 5 = 67    a digit off anything, decade drops\n"
+            "Each layer gets an equal share of cards, interleaved. Your daily "
+            "--decks mix is not touched. Examples:\n"
+            "  ./drill sub                 all four layers, 2 min\n"
+            "  ./drill sub teens           just 11 - 4 type facts\n"
+            "  ./drill sub teens tenscross --minutes 3"),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    p_sub.add_argument("layers", nargs="*", metavar="LAYER",
+                       help=f"which layers (default all): {' '.join(SUB_LAYERS)}")
+    common(p_sub, with_cards=True)
+    p_sub.set_defaults(func=cmd_sub)
+
+    for name, func, deck, example in [
+        ("add", cmd_add, "addition", "7 + 8"),
+        ("mult", cmd_mult, "multiplication", "7 x 8"),
+        ("div", cmd_div, "division", "56 / 8"),
+    ]:
+        p = sub.add_parser(
+            name,
+            help=f"{deck} only ({example}); daily --decks mix untouched")
+        common(p, with_cards=True)
+        if name in ("mult", "div"):
+            p.add_argument("--tables", type=int, nargs="+", metavar="N",
+                           help="only these tables, e.g. --tables 8 12. "
+                                "Not remembered; the full deck is back next run")
+        p.set_defaults(func=func)
+
     p_sprint = sub.add_parser("sprint", help="timed scored run (Zetamac-style)")
     common(p_sprint)
     p_sprint.add_argument("--seconds", type=int, default=120,
                           help="sprint length in seconds (default 120)")
     p_sprint.set_defaults(func=cmd_sprint)
+
+    import zetamac
+    zetamac.add_parser(sub)
+    import weak
+    weak.add_parser(sub)
+    import focus
+    focus.add_parser(sub)
 
     p_audit = sub.add_parser("audit",
                              help="test every mastered fact once, cold — "

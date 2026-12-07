@@ -1,8 +1,9 @@
 #!/bin/sh
 # Launcher: runs the trainer no matter which directory you are in.
 # Usage:  ./drill              ./drill sprint       ./drill stats
-#         ./drill --level automatic
+#         ./drill --level automatic   ./drill progress
 #
 # Flags are remembered between runs. Add --once to use them without
 # remembering: ./drill --decks halves --once
+if [ "$1" = "progress" ]; then shift; exec python3 "$(dirname "$0")/tools/zetamac_progress.py" "$@"; fi
 exec python3 "$(dirname "$0")/trainer/trainer.py" "$@"

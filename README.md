@@ -30,6 +30,20 @@ drill --level automatic                 # Zetamac 50+ threshold
 drill --decks multiplication subtraction division
 drill --threshold 0.9                   # explicit seconds
 drill --minutes 0 --cards 50            # cap by cards instead of time
+drill sub                               # subtraction atoms: 11-4, 110-40, 70-3, 72-5
+drill sub teens tenscross               # just those layers
+drill add                               # addition only
+drill mult                              # multiplication only
+drill div                               # division only
+drill weak                              # zetamac rules, only the types you miss most
+drill weak S4 S2                        # just those types (A1-D4, see the training guide)
+drill weak --show                       # which types it picked and why
+drill weak D3 --by 6                    # one divisor only: x / 6 with 2-digit answers
+drill focus                             # auto: costliest types (lost/run), one type per 60s block
+drill focus --show                      # the current ranking, no run
+drill focus sub                         # start on your costliest sub type (also: s, 2, S4)
+                                        # between blocks: Enter next · r again · b back
+                                        # 1-4 pick from ranking · a/s/m/d by op
 drill sprint                            # 120s Zetamac-style scored run
 drill stats                             # mastery + trouble facts
 drill levels                            # show the speed ladder

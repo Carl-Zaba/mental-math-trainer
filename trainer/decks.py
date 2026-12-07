@@ -290,6 +290,87 @@ def weakmul_deck():
     return facts
 
 
+# ---------------------------------------------------------------------------
+# Subtraction atoms — the `./drill sub` mode. Added 29 Nov.
+#
+# Carl's report: `11 - 4` is not automatic ("it's 7, but it takes me a
+# while"), and on `110 - 43` he goes 110 -> 70 (subtract the 40), stalls, then
+# 70 -> 67 (take the 3) and stalls again. Each stall is one atom:
+#
+#     teens       11 - 4 = 7      the crossing fact itself
+#     tenscross  110 - 40 = 70    the same fact one place up (11 - 4, in tens)
+#     rounddown   70 - 3 = 67     take a digit off a round ten
+#     crossing    72 - 5 = 67     take a digit off any number, decade drops
+#
+# `110 - 43` is exactly tenscross then rounddown. `112 - 45` is tenscross
+# then crossing. Nothing else is needed to do any zetamac subtraction.
+#
+# The zetamac log says this is where the time goes. Subtraction problems by
+# shape, median seconds over 893 logged problems:
+#
+#     no units crossing, no hundred     2.29s
+#     units crossing                    4.08s
+#     no units crossing, from >=100     4.37s
+#     units crossing AND from >=100     5.18s
+#
+# and in the trainer, teen-crossing facts run 82% at 1.54s against 99% at
+# 0.99s for non-crossing ones within 20.
+#
+# Id policy (Day 13 rule): same fact through a narrower window -> share the
+# id; a genuinely different move -> its own id. So teens reuse `sub:` (it is
+# literally a slice of the subtraction deck) and rounddown reuses `cross:`
+# (70 - 3 is already in the crossing deck, just buried among 405 cards).
+# tenscross is a new move — the hundred is the point — so it gets `tens:`.
+# ---------------------------------------------------------------------------
+
+def teens_deck():
+    """11..18 minus a single digit, crossing only: 11 - 4, 13 - 7, 16 - 9.
+    The 36 facts every crossing subtraction bottoms out on. Shares `sub:`
+    ids with the subtraction deck, so the history carries over."""
+    facts = []
+    for a in range(11, 19):
+        for b in range(2, 10):
+            if a % 10 < b:
+                facts.append(Fact(f"sub:{a}-{b}", f"{a} - {b}", str(a - b), "teens"))
+    return facts
+
+
+def rounddown_deck():
+    """A round ten minus a digit: 70 - 3 = 67, 100 - 6 = 94.
+    The "take the 3 off" step after `110 - 40 = 70`. 20..90 share `cross:`
+    ids with the crossing deck; 100 - d is new (crossing stops at 99)."""
+    facts = []
+    for a in range(20, 101, 10):
+        for b in range(1, 10):
+            facts.append(Fact(f"cross:{a}-{b}", f"{a} - {b}", str(a - b), "rounddown"))
+    return facts
+
+
+def tenscross_deck():
+    """Round tens across the hundred: 110 - 40 = 70, 130 - 70 = 60.
+    It is the teens fact with a zero on everything, and the zero is the trap:
+    the answer has to land below 100 without stopping to think about it.
+    36 facts, mirroring `teens` one-for-one."""
+    facts = []
+    for a in range(11, 19):
+        for b in range(2, 10):
+            if a % 10 < b:
+                facts.append(Fact(f"tens:{a}0-{b}0", f"{a}0 - {b}0",
+                                  str((a - b) * 10), "tenscross"))
+    return facts
+
+
+# Order is the build order of `110 - 43`: the fact, the fact in tens, the
+# round take-away, then the general decade step.
+SUB_LAYERS = ["teens", "tenscross", "rounddown", "crossing"]
+
+# Learning-phase cutoffs for the new decks (Day 12 rule: a new deck needs a
+# cutoff decision the day it is added). teens is the bare fact, so it gets
+# the global number; the other two are learning decks and start at crossing's
+# 4.5. Used only when settings.json has no --cutoff-deck override.
+DEFAULT_DECK_CUTOFFS = {"tenscross": 4.5, "rounddown": 4.5}
+
+
 DECKS = {
     "multiplication": multiplication_deck,
     "subtraction": subtraction_deck,
@@ -300,6 +381,9 @@ DECKS = {
     "halves": halves_deck,
     "halvesdigits": halves_digits_deck,  # diagnostic slice of halves, shared ids
     "doubles": doubles_deck,
+    "teens": teens_deck,                 # 11 - 4, shared sub: ids, 29 Nov
+    "tenscross": tenscross_deck,         # 110 - 40, tens: ids, 29 Nov
+    "rounddown": rounddown_deck,         # 70 - 3, shared cross: ids, 29 Nov
 }
 
 DEFAULT_DECKS = ["multiplication", "subtraction"]

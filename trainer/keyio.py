@@ -240,6 +240,46 @@ def read_key(prompt=""):
         return ch
 
 
+def read_enter(prompt=""):
+    """Wait for Enter, silently ignoring every other key.
+
+    Returns "\r" on Enter, QUIT on Esc, Ctrl+C, or Ctrl+D. For prompts where
+    leftover typing (digits still coming after a timed run) must not count.
+    """
+    if not raw_available():
+        return read_key(prompt)
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    with _Cbreak() as term:
+        fd = term.fd
+        termios.tcflush(fd, termios.TCIFLUSH)
+        while True:
+            try:
+                data = os.read(fd, 1)
+            except OSError:
+                data = b""
+            if data == b"":
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                return QUIT
+            ch = data.decode("latin-1")
+            if ch == ESCAPE:
+                if _peek_pending(fd):
+                    _drain_escape(fd)  # arrow key etc.: ignore it
+                    continue
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                return QUIT
+            if ch in (CTRL_C, CTRL_D):
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                return QUIT
+            if ch in ("\r", "\n"):
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                return "\r"
+
+
 def _read_line(prompt):
     """Fallback: read a whole line, Enter required."""
     start = time.perf_counter()
