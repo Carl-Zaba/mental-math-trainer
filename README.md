@@ -5,6 +5,10 @@ with response-time-based spaced repetition. No dependencies — just Python 3.
 
 **Answers submit the instant you type the last digit. No Enter key.**
 
+<p align="center">
+  <img src="docs/demo.gif" width="760" alt="A 12-card drill: problems answered as they appear, one miss corrected by retyping the equation, then the session summary">
+</p>
+
 ## Quick start
 
 ```bash
